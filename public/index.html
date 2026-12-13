@@ -168,6 +168,10 @@
     .card-sub { font-size: 0.72rem; color: #bbb; margin-top: 3px; }
     .card-delta { font-size: 0.72rem; margin-top: 4px; font-weight: 500; }
     .card-estimate { font-size: 0.72rem; margin-top: 4px; color: #888; font-style: italic; }
+    body.dark .cost-note { color: #c2c2ad; }
+    .right-now-zone .card-sub, .right-now-zone .card-tariff { color: #666; }
+    body.dark .right-now-zone .card-sub, body.dark .right-now-zone .card-tariff { color: #c2c2ad; }
+    .cost-note { font-size: 0.72rem; color: #666; line-height: 1.6; margin: -4px 2px 12px; }
     .card-tariff { font-size: 0.68rem; color: #bbb; margin-top: 3px; }
     .up { color: #c0392b; }
     .down { color: #27ae60; }
@@ -285,9 +289,9 @@
           <h3>How it works</h3>
           Netlify serverless functions call Octopus on each page load. API keys never touch the browser. Tags and memory stored in Netlify Blob storage. AI analysis via Anthropic API (Claude Sonnet).
           <h3>Data lag</h3>
-          Octopus uploads half-hourly data with a 1-2 hour delay. Days with fewer than 20 slots are treated as incomplete.
+          Octopus uploads half-hourly data with a 1-2 hour delay. Latest meter readings can be delayed. Missing readings are not counted as zero.
           <h3>Tariff</h3>
-          Octopus Flexible (VAR-22-11-01). Rate: 24.99p/kWh electricity.
+          <span id="aboutTariff">Octopus Flexible (VAR-22-11-01), East Midlands region. Live unit and standing rates load from the Octopus API with each view; costs shown are estimates at published rates, not your bill.</span>
         </div>
       </div>
     </div>
@@ -339,6 +343,7 @@
       <div id="todayCards" class="cards">
         <div class="card"><div class="card-label">Loading...</div></div>
       </div>
+      <div class="cost-note">Estimated electricity costs at published Flexible Direct Debit rates. Standing charges shown separately.</div>
       <div class="chart-card" style="margin-bottom:0">
         <div class="chart-header">
           <div>
@@ -408,7 +413,7 @@
       <div id="rateChip" class="rate-chip"></div>
     </div>
  
-    <div id="content" class="loading-text">Loading...</div>
+    <div id="content"><div class="loading-text">Loading...</div></div>
  
     <div class="section-divider"></div>
     <div class="about-card">
@@ -460,7 +465,6 @@
     let halfHourlyChart = null;
     let selectedDate = null;
     let selectedTags = [];
-    let currentElecRate = null;
     let lastHalfHourlyData = null;
     let hhUnit = "kwh";
     let hhShowPrev = true;
@@ -477,7 +481,7 @@
     let householdProfile = "";
     let summaryFocus = "";
  
-    const todayStr = new Date().toLocaleDateString("en-CA");
+    const todayStr = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
     let halfHourlyDate = todayStr;
  
     document.getElementById("dateInput").value = halfHourlyDate;
@@ -892,7 +896,7 @@
       document.getElementById("sheetDate").textContent = fmtFull(date);
       const parts = [];
       if (kwhValue !== null && kwhValue !== undefined) parts.push(`${kwhValue} kWh`);
-      if (gbpValue !== null && gbpValue !== undefined) parts.push(`£${gbpValue}`);
+      if (gbpValue !== null && gbpValue !== undefined) parts.push(`£${gbpValue} (est.)`);
       document.getElementById("sheetKwh").textContent = parts.join(" / ");
       ["lifestyle","kitchen","heating","home","outdoor"].forEach(group => {
         document.getElementById(`${group}Tags`).innerHTML = TAG_GROUPS[group].map(tag =>
@@ -941,7 +945,6 @@
         const data = await res.json();
         if (data.error) throw new Error(data.error);
         lastHalfHourlyData = data;
-        if (data.elecRate) currentElecRate = data.elecRate;
  
         const isManualNavigation = halfHourlyDate !== todayStr;
         let displayData;
@@ -970,7 +973,7 @@
             checkDate.setDate(checkDate.getDate() - 1);
             attempts++;
           }
-          displayData = foundData || { ...data, target: data.prev, isHistorical: true };
+          displayData = foundData || { ...data, isHistorical: true };
         } else {
           // Manual navigation to incomplete day — show what exists with note
           displayData = { ...data, isHistorical: true };
@@ -984,136 +987,70 @@
       }
     }
  
+    const money = value => Number.isFinite(value) ? `£${value.toFixed(2)}` : "Unavailable";
+    const rateText = rate => Number.isFinite(rate) ? `${rate.toFixed(2)}p/kWh` : "Unit rate unavailable";
+
     function renderTodayCards(data) {
-      const rate = data.elecRate || currentElecRate;
-      if (data.elecRate) currentElecRate = data.elecRate;
-      const { target, prev, avgDayTotal } = data;
-      const hasToday = target.slots.length >= 20;
-      const ydayStr = new Date(Date.now() - 86400000).toLocaleDateString("en-CA");
- 
-      const mostRecentGbp = hasToday ? target.totalGbp : prev.totalGbp;
-      const mostRecentKwh = hasToday ? target.totalKwh : prev.totalKwh;
-      const mostRecentLabel = hasToday ? `as of ${target.latestTime}` : `as of yesterday`;
-      const mostRecentDate = hasToday ? todayStr : ydayStr;
- 
-      const todayD = hasToday ? delta(target.totalKwh, target.avgToNow) : null;
-      const ydayD = delta(prev.totalKwh, prev.avgDayTotal);
-      const avgGbp = data.avgGbp;
+      const { target, prev, avgDayTotal, avgGbp } = data;
       const tagDot = date => allTags[date] && allTags[date].length ? ' <span style="font-size:0.6rem;color:#6B6B3A">●</span>' : "";
- 
+      const card = (label, day, rate) => `
+        <div class="card clickable" onclick="openSheet('${day.date}', ${day.slots.length ? day.totalKwh : null}, ${day.totalGbp})">
+          <div class="card-label">${label}${tagDot(day.date)}</div>
+          <div class="card-value">${Number.isFinite(day.totalGbp) ? money(day.totalGbp) : day.slots.length ? `${day.totalKwh} kWh` : "No data"}</div>
+          <div class="card-value-sub">${Number.isFinite(day.totalGbp) ? `${day.totalKwh} kWh · est. usage` : day.slots.length ? "Usage cost unavailable" : "No readings yet"}</div>
+          <div class="card-tariff">${Number.isFinite(rate) ? rateText(rate) : Number.isFinite(day.totalGbp) ? "Multiple unit rates" : rateText(null)}</div>
+          <div class="card-sub">Standing: ${money(day.standingGbp)}</div>
+          ${day.slots.length && day.slots.length < day.expectedSlots ? `<div class="card-sub">${day.slots.length}/${day.expectedSlots} readings${day === target ? ` · to ${day.latestTime}` : ""}</div>` : ""}
+          ${day === target && target.slots.length < target.expectedSlots && Number.isFinite(target.estimateGbp) ? `<div class="card-estimate">Est. full-day usage: ${money(target.estimateGbp)}</div>` : ""}
+        </div>`;
       document.getElementById("todayCards").innerHTML = `
-        <div class="card clickable" onclick="openSheet('${mostRecentDate}', ${mostRecentKwh}, ${mostRecentGbp})">
-          <div class="card-label">Most recent${tagDot(todayStr)}</div>
-          <div class="card-value">${mostRecentGbp !== null ? `£${mostRecentGbp}` : `${mostRecentKwh} kWh`}</div>
-          <div class="card-value-sub">${mostRecentKwh} kWh</div>
-          <div class="card-sub">${mostRecentLabel}</div>
-          ${todayD ? `<div class="card-delta ${todayD.cls}">${todayD.sign}${todayD.pct}% vs avg to now</div>` : ""}
-          ${hasToday && target.estimateGbp ? `<div class="card-estimate">Est. full day: £${target.estimateGbp} / ${target.estimate} kWh</div>` : ""}
-          ${rate ? `<div class="card-tariff">${rate.toFixed(2)}p/kWh</div>` : ""}
-        </div>
-        <div class="card clickable" onclick="openSheet('${ydayStr}', ${prev.totalKwh}, ${prev.totalGbp})">
-          <div class="card-label">Yesterday${tagDot(ydayStr)}</div>
-          <div class="card-value">${prev.totalGbp !== null ? `£${prev.totalGbp}` : `${prev.totalKwh} kWh`}</div>
-          <div class="card-value-sub">${prev.totalKwh} kWh</div>
-          ${ydayD ? `<div class="card-delta ${ydayD.cls}">${ydayD.sign}${ydayD.pct}% vs 30-day avg</div>` : ""}
-          ${rate ? `<div class="card-tariff">${rate.toFixed(2)}p/kWh</div>` : ""}
-        </div>
+        ${card("Today", target, data.elecRate)}
+        ${card("Yesterday", prev, data.prevElecRate)}
         <div class="card">
-          <div class="card-label">30-day avg</div>
-          <div class="card-value">${avgGbp !== null ? `£${avgGbp}` : `${avgDayTotal} kWh`}</div>
-          <div class="card-value-sub">${avgDayTotal} kWh per day</div>
-          ${rate ? `<div class="card-tariff">${rate.toFixed(2)}p/kWh</div>` : ""}
-        </div>
-      `;
+          <div class="card-label">30-day profile</div>
+          <div class="card-value">${Number.isFinite(avgGbp) ? money(avgGbp) : avgDayTotal ? `${avgDayTotal} kWh` : "No data"}</div>
+          <div class="card-value-sub">${Number.isFinite(avgGbp) ? `${avgDayTotal} kWh · est. usage` : "Usage cost unavailable"}</div>
+          <div class="card-sub">Excludes standing charge</div>
+        </div>`;
     }
- 
+
     function renderHalfHourly(data) {
       const { target, prev, avgProfile } = data;
       const isHistorical = data.isHistorical || !data.isToday;
       const showingYesterday = data._showingYesterday;
-      const rate = data.elecRate || currentElecRate;
- 
-      const toVal = kwh => hhUnit === "gbp" && rate ? Math.round(kwh * rate / 100 * 1000) / 1000 : kwh;
-      const yLabel = hhUnit === "gbp" ? "£" : "kWh";
- 
-      const validTimes = Array.from(new Set([
-        ...Object.keys(avgProfile),
-        ...prev.slots.map(s => s.time),
-        ...target.slots.map(s => s.time),
-      ])).sort().filter((t, i) => !(t === "00:00" && i > 0));
- 
-      const targetMap = Object.fromEntries(target.slots.map(s => [s.time, s.kwh]));
-      const prevMap = Object.fromEntries(prev.slots.filter((s, i) => i === 0 || s.time !== "00:00").map(s => [s.time, s.kwh]));
- 
-      const latestSlotTime = target.slots.length ? target.slots[target.slots.length - 1].time : null;
-      const latestIdx = latestSlotTime ? validTimes.indexOf(latestSlotTime) : -1;
- 
-      const targetValues = validTimes.map((t, i) => {
-        const v = targetMap[t];
-        if (v === undefined) return null;
-        if (isHistorical) return toVal(v);
-        return i <= latestIdx ? toVal(v) : null;
-      });
- 
-      const prevValues = validTimes.map(t => {
-        const v = prevMap[t];
-        return v !== undefined ? toVal(v) : null;
-      });
- 
-      const avgValues = validTimes.map(t => {
-        const v = avgProfile[t];
-        return v !== undefined ? toVal(v) : null;
-      });
- 
-      // Cumulative for selected day
-      const cumulativeValues = (() => {
+      const inGbp = hhUnit === "gbp";
+      const yLabel = inGbp ? "£ est." : "kWh";
+      // Offset changes can repeat a clock label; sum both actual readings rather than losing one.
+      const byTime = slots => {
+        const map = new Map();
+        for (const slot of slots) {
+          const value = inGbp ? slot.gbp : slot.kwh;
+          const old = map.has(slot.time) ? map.get(slot.time) : 0;
+          map.set(slot.time, Number.isFinite(value) && old !== null ? old + value : null);
+        }
+        return map;
+      };
+      const targetMap = byTime(target.slots);
+      const prevMap = byTime(prev.slots);
+      const validTimes = [...new Set([...Object.keys(avgProfile), ...targetMap.keys(), ...prevMap.keys()])].sort();
+      const targetValues = validTimes.map(time => targetMap.get(time) ?? null);
+      const prevValues = validTimes.map(time => prevMap.get(time) ?? null);
+      const avgValues = validTimes.map(time => (inGbp ? data.avgProfileGbp?.[time] : avgProfile[time]) ?? null);
+      const cumulative = values => {
         let sum = 0;
-        return validTimes.map((t, i) => {
-          const v = targetMap[t];
-          if (v === undefined) return null;
-          if (!isHistorical && i > latestIdx) return null;
-          sum += v;
-          return Math.round(toVal(sum) * 1000) / 1000;
-        });
-      })();
- 
-      // Cumulative prev day
-      const cumulativePrev = (() => {
-        let sum = 0;
-        return validTimes.map(t => {
-          const v = prevMap[t];
-          if (v === undefined) return null;
-          sum += v;
-          return Math.round(toVal(sum) * 1000) / 1000;
-        });
-      })();
- 
-      // Cumulative avg
-      const cumulativeAvg = (() => {
-        let sum = 0;
-        return validTimes.map(t => {
-          const v = avgProfile[t];
-          if (v === undefined) return null;
-          sum += v;
-          return Math.round(toVal(sum) * 1000) / 1000;
-        });
-      })();
- 
-      // Estimate extension
-      const lastKnownIdx = isHistorical ? validTimes.length - 1 : latestIdx;
-      const lastKnownCum = cumulativeValues[lastKnownIdx] ?? 0;
-      let avgSumAtLastKnown = 0;
-      validTimes.slice(0, lastKnownIdx + 1).forEach(t => { avgSumAtLastKnown += avgProfile[t] || 0; });
-      const scale = avgSumAtLastKnown > 0 ? (lastKnownCum / toVal(avgSumAtLastKnown)) : 1;
-      let avgRunning = avgSumAtLastKnown;
-      const estimateExt = validTimes.map((t, i) => {
-        if (i < lastKnownIdx) return null;
-        if (i === lastKnownIdx) return lastKnownCum;
-        if (isHistorical) return null;
-        avgRunning += avgProfile[t] || 0;
-        return Math.round(toVal(avgRunning * scale) * 1000) / 1000;
+        return values.map(v => v === null ? null : (sum += v));
+      };
+      const cumulativeValues = cumulative(targetValues);
+      const cumulativePrev = cumulative(prevValues);
+      const cumulativeAvg = cumulative(avgValues);
+      const lastKnownIdx = targetValues.findLastIndex(v => v !== null);
+      const lastKnownCum = cumulativeValues[lastKnownIdx];
+      const projected = inGbp ? target.estimateGbp : target.estimate;
+      const estimateExt = validTimes.map((_, i) => {
+        if (i < lastKnownIdx || lastKnownIdx < 0 || isHistorical || !Number.isFinite(projected) || validTimes.length <= lastKnownIdx + 1) return null;
+        return lastKnownCum + (projected - lastKnownCum) * (i - lastKnownIdx) / (validTimes.length - 1 - lastKnownIdx);
       });
- 
+
       const timeLabels = validTimes.map((t, i) => i % 4 === 0 ? t : "");
  
       if (halfHourlyChart) halfHourlyChart.destroy();
@@ -1167,7 +1104,7 @@
           interaction: { mode: "index" },
           plugins: {
             legend: { display: false },
-            tooltip: { callbacks: { label: ctx => ctx.parsed.y === null ? null : `${ctx.dataset.label}: ${ctx.parsed.y} ${yLabel}` } }
+            tooltip: { callbacks: { label: ctx => ctx.parsed.y === null ? null : `${ctx.dataset.label}: ${inGbp ? money(ctx.parsed.y) + " est." : `${ctx.parsed.y.toFixed(3)} kWh`}` } }
           },
           scales: {
             x: { ticks: { font: { size: 9 }, maxRotation: 0 } },
@@ -1261,20 +1198,18 @@
       const previousValues = data.previous.map(d => unit === "kwh" ? d.kwh : d.gbp);
       const currentDates = data.current.map(d => d.date);
  
-      const days = data.current.length || 1;
-      const ofgemPeriodKwh = Math.round((2700/365*days)*10)/10;
-      const ofgemDaily = unit === "kwh" ? Math.round((2700/365)*100)/100 : Math.round((2700/365*data.elecRate/100)*100)/100;
-      const ofgemTotal = unit === "kwh" ? ofgemPeriodKwh : Math.round(ofgemPeriodKwh*data.elecRate/100*100)/100;
-      const currentTotal = unit === "kwh" ? data.currentTotalKwh : data.currentTotalGbp;
-      const previousTotal = unit === "kwh" ? data.previousTotalKwh : data.previousTotalGbp;
- 
+      const typical = 2700 / 365;
+      const ofgemDaily = data.current.map(d => unit === "kwh" ? typical : Number.isFinite(d.rate) ? typical * d.rate / 100 : null);
+      const ofgemTotal = ofgemDaily.length && ofgemDaily.every(Number.isFinite) ? ofgemDaily.reduce((a, b) => a + b, 0) : null;
+      const currentTotal = unit === "kwh" ? data.currentTotalKwh : data.pricing?.currentComplete ? data.currentTotalGbp : null;
+      const previousTotal = unit === "kwh" ? data.previousTotalKwh : data.pricing?.previousComplete ? data.previousTotalGbp : null;
       const rollingAvg = currentValues.map((_, i) => {
         const w = currentValues.slice(Math.max(0, i-13), i+1);
-        return Math.round((w.reduce((s,v) => s+v, 0) / w.length) * 100) / 100;
+        return w.every(Number.isFinite) ? Math.round(w.reduce((s,v) => s+v, 0) / w.length * 100) / 100 : null;
       });
- 
+
       const yAxisMax = unit === "kwh" ? Math.ceil(globalMaxKwh * 1.1) : Math.ceil(globalMaxGbp * 1.1 * 100) / 100;
-      const yLabel = unit === "kwh" ? "kWh" : "£";
+      const yLabel = unit === "kwh" ? "kWh" : "£ est.";
  
       const dayLabels = currentDates.map((d, i) => {
         const date = new Date(d + "T12:00:00");
@@ -1384,7 +1319,7 @@
         });
  
         if (dailyShowOfgem) lineDatasets.push({
-          label: "Ofgem avg", data: currentDates.map(() => ofgemDaily),
+          label: "Ofgem avg", data: ofgemDaily,
           borderColor: "#C17D5A", borderDash: [2,4],
           borderWidth: 1.5, pointRadius: 0, fill: false,
         });
@@ -1464,26 +1399,31 @@
     }
  
     function renderCards(data) {
-      const days = data.current.length || 1;
-      const dGbp = delta(data.currentTotalGbp, data.previousTotalGbp);
+      const p = data.pricing;
+      const available = data.current.length;
+      const partial = !p.currentComplete && p.pricedDays > 0;
+      const costDelta = p.currentComplete && p.previousComplete ? delta(data.currentTotalGbp, data.previousTotalGbp) : null;
       return `
         <div class="cards">
           <div class="card">
-            <div class="card-label">Total cost</div>
-            <div class="card-value">£${data.currentTotalGbp}</div>
-            <div class="card-value-sub">${data.currentTotalKwh} kWh</div>
-            ${dGbp ? `<div class="card-delta ${dGbp.cls}">${dGbp.sign}${dGbp.pct}% ${dGbp.label} than ${periodLabel(data.period)}</div>` : ""}
+            <div class="card-label">${partial ? "Partial usage estimate" : "Electricity usage (est.)"}</div>
+            <div class="card-value">${money(data.currentTotalGbp)}</div>
+            <div class="card-value-sub">${available ? `${data.currentTotalKwh} kWh recorded` : "No readings"}</div>
+            ${costDelta ? `<div class="card-delta ${costDelta.cls}">${costDelta.sign}${costDelta.pct}% ${costDelta.label} than ${periodLabel(data.period)}</div>` : ""}
           </div>
           <div class="card">
-            <div class="card-label">Daily average</div>
-            <div class="card-value">£${(data.currentTotalGbp/days).toFixed(2)}</div>
-            <div class="card-value-sub">${(data.currentTotalKwh/days).toFixed(1)} kWh per day</div>
+            <div class="card-label">Standing charge (est.)</div>
+            <div class="card-value">${money(p.currentStandingGbp)}</div>
+            <div class="card-value-sub">${p.standingDaysPriced}/${data.days} days priced, separate from usage</div>
           </div>
         </div>
-      `;
+        <div class="cost-note">${available}/${data.days} days of readings. ${p.pricedDays}/${available} recorded days priced.<br>
+          Published Octopus Flexible, East Midlands, assuming Direct Debit. VAT included. Electricity only; not your bill.
+        </div>`;
     }
- 
+
     function renderBenchmark(data) {
+      if (!data.current.length) return "";
       const yourKwh = data.currentTotalKwh;
       const days = data.current.length || 1;
       const ofgemKwh = Math.round((2700/365*days)*10)/10;
@@ -1551,7 +1491,13 @@
  
         currentData = energy;
         allTags = tags;
-        currentElecRate = energy.elecRate;
+        if (energy.pricing) {
+          const p = energy.pricing;
+          document.getElementById("aboutTariff").textContent =
+            `Octopus Flexible (VAR-22-11-01), East Midlands region. Current published rate: ${Number.isFinite(p.unitRateNow) ? p.unitRateNow.toFixed(2) + "p/kWh" : "unavailable"} electricity` +
+            `${Number.isFinite(p.standingPencePerDay) ? ` plus ${p.standingPencePerDay.toFixed(2)}p/day standing charge` : ""}` +
+            " (inc VAT, Direct Debit assumed until a bill confirms). Historical usage uses the rate in effect when the reading was taken. Estimates are not your bill.";
+        }
  
         // Update global max for consistent Y axis
         const allKwh = [...energy.current, ...energy.previous].map(d => d.kwh);
@@ -1559,7 +1505,7 @@
         globalMaxKwh = Math.max(globalMaxKwh, ...allKwh);
         globalMaxGbp = Math.max(globalMaxGbp, ...allGbp);
  
-        document.getElementById("rateChip").textContent = `${energy.elecRate.toFixed(2)}p/kWh`;
+        document.getElementById("rateChip").textContent = `${Number.isFinite(energy.elecRate) ? `Now: ${rateText(energy.elecRate)}` : "Current rate unavailable"}`;
         renderWeeklyChart();
  
         document.getElementById("content").innerHTML = `
